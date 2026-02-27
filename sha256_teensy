@@ -1,0 +1,222 @@
+// Simple USB Keyboard Forwarder
+//
+// This example is in the public domain
+
+#include "USBHost_t36.h"
+#include "SHA256.h"
+#include "Crypto.h"
+#include "string.h"
+
+// You can have this one only output to the USB type Keyboard and
+// not show the keyboard data on Serial...
+#define SHOW_KEYBOARD_DATA
+#define HASH_SIZE 32
+#define BLOCK_SIZE 64
+char lastKeyPress;
+int rawReleasePress;
+int rawPress;
+int encryptstatus;
+String encryptme;
+String password;
+const byte numChars = 32;
+char receivedChars[numChars];
+boolean newData = false;
+USBHost myusb;
+USBHub hub1(myusb);
+KeyboardController keyboard1(myusb);
+USBHIDParser hid1(myusb);
+USBHIDParser hid2(myusb);
+
+#ifdef KEYBOARD_INTERFACE
+uint8_t keyboard_last_leds = 0;
+uint8_t keyboard_modifiers = 0;  // try to keep a reasonable value
+#elif !defined(SHOW_KEYBOARD_DATA)
+#Warning: "USB type does not have Serial, so turning on SHOW_KEYBOARD_DATA"
+#define SHOW_KEYBOARD_DATA
+#endif
+
+void setup()
+{
+  myusb.begin();
+#ifdef SHOW_KEYBOARD_DATA
+  while (!Serial) ; // wait for Arduino Serial Monitor
+  Serial.println("\n\nUSB Host Testing");
+  Serial.println(sizeof(USBHub), DEC);
+
+  // Only needed to display...
+  keyboard1.attachPress(OnPress);
+  keyboard1.attachRawPress(OnRawPress);
+  keyboard1.attachRawRelease(OnRawRelease);
+  #endif
+}
+
+
+void loop()
+{
+  myusb.Task();
+  //ShowUpdatedDeviceListInfo();
+  showNewData();
+}
+
+void OnRawPress(uint8_t keycode) {
+#ifdef KEYBOARD_INTERFACE
+  if (keyboard_leds != keyboard_last_leds) {
+    //Serial.printf("New LEDS: %x\n", keyboard_leds);
+    keyboard_last_leds = keyboard_leds;
+    keyboard1.LEDS(keyboard_leds);
+  }
+  if (keycode >= 103 && keycode < 111) {
+    // one of the modifier keys was pressed, so lets turn it
+    // on global..
+    uint8_t keybit = 1 << (keycode - 103);
+    keyboard_modifiers |= keybit;
+    Keyboard.set_modifier(keyboard_modifiers);
+  } else {
+    if (keyboard1.getModifiers() != keyboard_modifiers) {
+      #ifdef SHOW_KEYBOARD_DATA
+      Serial.printf("Mods mismatch: %x != %x\n", keyboard_modifiers, keyboard1.getModifiers());
+      #endif
+      keyboard_modifiers = keyboard1.getModifiers();
+      Keyboard.set_modifier(keyboard_modifiers);
+    }
+    Keyboard.press(0XF000 | keycode);
+    rawPress = int(keycode);
+  }
+#endif
+}
+
+void OnRawRelease(uint8_t keycode) {
+#ifdef KEYBOARD_INTERFACE
+  if (keycode >= 103 && keycode < 111) {
+    // one of the modifier keys was pressed, so lets turn it
+    // on global..
+    uint8_t keybit = 1 << (keycode - 103);
+    keyboard_modifiers &= ~keybit;
+    Keyboard.set_modifier(keyboard_modifiers);
+  } else {
+    Keyboard.release(0XF000 | keycode);
+  }
+#endif
+#ifdef SHOW_KEYBOARD_DATA
+  
+  rawReleasePress = int(keycode);
+  #endif
+
+}
+
+//=============================================================
+// Device and Keyboard Output To Serial objects...
+//=============================================================
+#ifdef SHOW_KEYBOARD_DATA
+USBDriver *drivers[] = {&hub1, &keyboard1, &hid1, &hid2};
+#define CNT_DEVICES (sizeof(drivers)/sizeof(drivers[0]))
+const char * driver_names[CNT_DEVICES] = {"Hub1", "KB", "HID1" , "HID2"};
+bool driver_active[CNT_DEVICES] = {false, false, false, false};
+#endif
+
+void ShowUpdatedDeviceListInfo()
+{
+#ifdef SHOW_KEYBOARD_DATA
+  for (uint8_t i = 0; i < CNT_DEVICES; i++) {
+    if (*drivers[i] != driver_active[i]) {
+      if (driver_active[i]) {
+        Serial.printf("*** Device %s - disconnected ***\n", driver_names[i]);
+        driver_active[i] = false;
+      } else {
+        Serial.printf("*** Device %s %x:%x - connected ***\n", driver_names[i], drivers[i]->idVendor(), drivers[i]->idProduct());
+        driver_active[i] = true;
+
+        const uint8_t *psz = drivers[i]->manufacturer();
+        if (psz && *psz) Serial.printf("  manufacturer: %s\n", psz);
+        psz = drivers[i]->product();
+        if (psz && *psz) Serial.printf("  product: %s\n", psz);
+        psz = drivers[i]->serialNumber();
+        if (psz && *psz) Serial.printf("  Serial: %s\n", psz);
+
+        // Note: with some keyboards there is an issue that they don't output in boot protocol mode
+        // and may not work.  The above code can try to force the keyboard into boot mode, but there
+        // are issues with doing this blindly with combo devices like wireless keyboard/mouse, which
+        // may cause the mouse to not work.  Note: the above id is in the builtin list of
+        // vendor IDs that are already forced
+        if (drivers[i] == &keyboard1) {
+          if (keyboard1.idVendor() == 0x04D9) {
+            Serial.println("Gigabyte vendor: force boot protocol");
+            // Gigabyte keyboard
+            keyboard1.forceBootProtocol();
+          }
+        }
+      }
+    }
+  }
+#endif
+}
+void OnPress(int key){
+#ifdef SHOW_KEYBOARD_DATA
+    static boolean recvInProgress = false;
+    static byte ndx = 0;
+    char startMarker = '[';
+    char endMarker = ']';
+    char rc;
+    
+  
+  //Serial.print(char(key));
+        rc = char(key);
+        Serial.print(rc);
+
+        if (rc != endMarker) {
+            receivedChars[ndx] = rc;
+            ndx++;
+            if (ndx >= numChars) {
+                ndx = numChars - 1;
+            }
+        }
+        else {
+            receivedChars[ndx] = '\0'; // terminate the string
+            ndx = 0;
+            newData = true;
+        }
+        #endif
+    }
+      //{
+  //encryptme = encryptme + char(key);
+  //}
+  //Serial.println(encryptme);
+  
+  
+//}
+
+void hashKey(Hash *hash, const uint8_t *key, size_t keyLen, uint8_t pad)
+{
+    size_t posn;
+    uint8_t buf;
+    uint8_t result[HASH_SIZE];
+    if (keyLen <= BLOCK_SIZE) {
+        hash->reset();
+        for (posn = 0; posn < BLOCK_SIZE; ++posn) {
+            if (posn < keyLen)
+                buf = key[posn] ^ pad;
+            else
+                buf = pad;
+            hash->update(&buf, 1);
+        }
+    } else {
+        hash->reset();
+        hash->update(receivedChars, sizeof(receivedChars));
+        hash->finalize(result, sizeof(result));
+        hash->reset();
+        for (posn = 0; posn < BLOCK_SIZE; ++posn) {
+            if (posn < HASH_SIZE)
+                buf = result[posn] ^ pad;
+            else
+                buf = pad;
+            hash->update(&buf, 1);
+        }
+    }
+}
+void showNewData() {
+    if (newData == true) {
+        Serial.print("This just in ... ");
+        //Serial.println(receivedChars);
+        newData = false;
+    }
+}
